@@ -15,7 +15,6 @@ class _ContasScreenState extends State<ContasScreen> {
   final DbHelper _db = DbHelper();
   List<ContaFixa> _contas = [];
   bool _carregando = true;
-  bool _processandoPagamento = false;
 
   String get _mesAnoAtual => DateFormat('yyyy-MM').format(DateTime.now());
 
@@ -103,13 +102,12 @@ class _ContasScreenState extends State<ContasScreen> {
   }
 
   Future<void> _abrirPagarConta(ContaFixa c) async {
-    if (_processandoPagamento) return;
-
     final valorCtrl = TextEditingController(
       text: c.valor.toStringAsFixed(2).replaceAll('.', ','),
     );
     String formaPagamento = 'Pix';
     final formas = ['Pix', 'Dinheiro', 'Cartão'];
+    bool salvando = false;
 
     await showDialog(
       context: context,
@@ -137,30 +135,31 @@ class _ContasScreenState extends State<ContasScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white),
-              onPressed: () async {
-                final valorPago = Formatadores.lerValor(valorCtrl.text);
-                if (valorPago == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Informe um valor válido.')),
-                  );
-                  return;
-                }
+              onPressed: salvando
+                  ? null
+                  : () async {
+                      final valorPago = Formatadores.lerValor(valorCtrl.text);
+                      if (valorPago == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Informe um valor válido.')),
+                        );
+                        return;
+                      }
 
-                setState(() => _processandoPagamento = true);
-                final hoje = DateFormat('yyyy-MM-dd').format(DateTime.now());
-                await _db.confirmarPagamentoConta(
-                  c,
-                  _mesAnoAtual,
-                  hoje,
-                  valorPago: valorPago,
-                  formaPagamento: formaPagamento,
-                );
-                setState(() => _processandoPagamento = false);
+                      setDialogState(() => salvando = true);
+                      final hoje = DateFormat('yyyy-MM-dd').format(DateTime.now());
+                      await _db.confirmarPagamentoConta(
+                        c,
+                        _mesAnoAtual,
+                        hoje,
+                        valorPago: valorPago,
+                        formaPagamento: formaPagamento,
+                      );
 
-                if (ctx.mounted) Navigator.pop(ctx);
-                _carregar();
-              },
-              child: const Text('Confirmar Pagamento'),
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      _carregar();
+                    },
+              child: Text(salvando ? 'Salvando...' : 'Confirmar Pagamento'),
             ),
           ],
         ),

@@ -102,7 +102,6 @@ class DbHelper {
 
   Future<int> excluirTransacao(int id) async {
     final db = await database;
-    // Se essa saída veio de uma conta fixa, desmarca o pagamento dela
     await db.delete(
       'pagamentos_contas',
       where: 'transacao_id = ?',
@@ -154,30 +153,34 @@ class DbHelper {
   }) async {
     final db = await database;
 
-    // Impede pagamento duplicado no mesmo mês
-    final jaPago = await db.query(
-      'pagamentos_contas',
-      where: 'conta_id = ? AND mes_ano = ?',
-      whereArgs: [conta.id, mesAno],
-    );
-    if (jaPago.isNotEmpty) return;
+    await db.transaction((txn) async {
+      final jaPago = await txn.query(
+        'pagamentos_contas',
+        where: 'conta_id = ? AND mes_ano = ?',
+        whereArgs: [conta.id, mesAno],
+      );
+      if (jaPago.isNotEmpty) return;
 
-    final valorFinal = valorPago ?? conta.valor;
+      final valorFinal = valorPago ?? conta.valor;
 
-    final transacaoId = await inserirTransacao(Transacao(
-      titulo: 'Conta: ${conta.nome}',
-      valor: valorFinal,
-      tipo: 'saida',
-      categoria: 'Contas Fixas',
-      formaPagamento: formaPagamento,
-      data: dataHoje,
-    ));
+      final transacaoId = await txn.insert(
+        'transacoes',
+        Transacao(
+          titulo: 'Conta: ${conta.nome}',
+          valor: valorFinal,
+          tipo: 'saida',
+          categoria: 'Contas Fixas',
+          formaPagamento: formaPagamento,
+          data: dataHoje,
+        ).toMap(),
+      );
 
-    await db.insert('pagamentos_contas', {
-      'conta_id': conta.id,
-      'mes_ano': mesAno,
-      'data_pagamento': dataHoje,
-      'transacao_id': transacaoId,
+      await txn.insert('pagamentos_contas', {
+        'conta_id': conta.id,
+        'mes_ano': mesAno,
+        'data_pagamento': dataHoje,
+        'transacao_id': transacaoId,
+      });
     });
   }
 
@@ -222,7 +225,6 @@ class DbHelper {
     return maps.map((m) => Meta.fromMap(m)).toList();
   }
 
-  /// Aceita valor positivo (guardar) ou negativo (retirar), sem deixar ficar menor que 0
   Future<void> movimentarValorMeta(int id, double valor) async {
     final db = await database;
     await db.rawUpdate(
