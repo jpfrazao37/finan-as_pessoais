@@ -59,7 +59,6 @@ class _InicioScreenState extends State<InicioScreen> {
       }
     }
 
-    // Ordena categorias da maior para a menor
     final categoriasOrdenadas = Map.fromEntries(
       categorias.entries.toList()..sort((a, b) => b.value.compareTo(a.value)),
     );
@@ -91,24 +90,41 @@ class _InicioScreenState extends State<InicioScreen> {
   double get _livreParaGastar => _saldoTotal - _totalMetas;
 
   Future<void> _atalhoRapido({
-    required String titulo,
+    required String tituloPadrao,
     required String tipo,
     required String categoria,
+    bool pedirDescricao = false,
   }) async {
     final valorCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
 
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Lançar $titulo'),
-        content: TextField(
-          controller: valorCtrl,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'Valor (R\$)',
-            hintText: 'Ex: 50,00',
-          ),
+        title: Text('Lançar $tituloPadrao'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: valorCtrl,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Valor (R\$)',
+                hintText: 'Ex: 50,00',
+              ),
+            ),
+            if (pedirDescricao) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: descCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Descrição (opcional)',
+                  hintText: 'Ex: $tituloPadrao',
+                ),
+              ),
+            ],
+          ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
@@ -122,9 +138,13 @@ class _InicioScreenState extends State<InicioScreen> {
                 return;
               }
 
+              final tituloFinal = pedirDescricao && descCtrl.text.trim().isNotEmpty
+                  ? descCtrl.text.trim()
+                  : tituloPadrao;
+
               final hoje = DateFormat('yyyy-MM-dd').format(DateTime.now());
               await _db.inserirTransacao(Transacao(
-                titulo: titulo,
+                titulo: tituloFinal,
                 valor: valor,
                 tipo: tipo,
                 categoria: categoria,
@@ -162,7 +182,6 @@ class _InicioScreenState extends State<InicioScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  // Cartão Principal: Livre para Gastar
                   Card(
                     color: Colors.teal.shade700,
                     child: Padding(
@@ -194,69 +213,73 @@ class _InicioScreenState extends State<InicioScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Atalhos rápidos de 1 toque
                   const Text(
                     'Atalhos Rápidos',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                   ),
                   const SizedBox(height: 8),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.green.shade600,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: () => _atalhoRapido(
-                            titulo: 'Entrada',
-                            tipo: 'entrada',
-                            categoria: 'Trabalho',
-                          ),
-                          icon: const Icon(Icons.add, size: 18),
-                          label: const Text('Entrada'),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green.shade600,
+                          foregroundColor: Colors.white,
                         ),
+                        onPressed: () => _atalhoRapido(
+                          tituloPadrao: 'Entrada',
+                          tipo: 'entrada',
+                          categoria: 'Trabalho',
+                          pedirDescricao: true,
+                        ),
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('Entrada'),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.red.shade600,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: () => _atalhoRapido(
-                            titulo: 'Mercado',
-                            tipo: 'saida',
-                            categoria: 'Alimentação',
-                          ),
-                          icon: const Icon(Icons.shopping_cart, size: 18),
-                          label: const Text('Mercado'),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.red.shade600,
+                          foregroundColor: Colors.white,
                         ),
+                        onPressed: () => _atalhoRapido(
+                          tituloPadrao: 'Saída',
+                          tipo: 'saida',
+                          categoria: 'Outros',
+                          pedirDescricao: true,
+                        ),
+                        icon: const Icon(Icons.remove, size: 18),
+                        label: const Text('Saída'),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.orange.shade700,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: () => _atalhoRapido(
-                            titulo: 'Gasolina',
-                            tipo: 'saida',
-                            categoria: 'Transporte',
-                          ),
-                          icon: const Icon(Icons.local_gas_station, size: 18),
-                          label: const Text('Gasolina'),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.deepOrange.shade600,
+                          foregroundColor: Colors.white,
                         ),
+                        onPressed: () => _atalhoRapido(
+                          tituloPadrao: 'Mercado',
+                          tipo: 'saida',
+                          categoria: 'Alimentação',
+                        ),
+                        icon: const Icon(Icons.shopping_cart, size: 18),
+                        label: const Text('Mercado'),
+                      ),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange.shade700,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => _atalhoRapido(
+                          tituloPadrao: 'Gasolina',
+                          tipo: 'saida',
+                          categoria: 'Transporte',
+                        ),
+                        icon: const Icon(Icons.local_gas_station, size: 18),
+                        label: const Text('Gasolina'),
                       ),
                     ],
                   ),
                   const SizedBox(height: 16),
 
-                  // Entradas e Saídas do Mês
                   Row(
                     children: [
                       Expanded(
