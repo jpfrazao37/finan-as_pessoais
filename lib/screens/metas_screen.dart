@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../database/db_helper.dart';
 import '../models/meta.dart';
+import '../utils/formatadores.dart';
 
 class MetasScreen extends StatefulWidget {
   const MetasScreen({super.key});
@@ -12,7 +12,6 @@ class MetasScreen extends StatefulWidget {
 
 class _MetasScreenState extends State<MetasScreen> {
   final DbHelper _db = DbHelper();
-  final NumberFormat _moeda = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   List<Meta> _metas = [];
   bool _carregando = true;
 
@@ -57,8 +56,13 @@ class _MetasScreenState extends State<MetasScreen> {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () async {
-              final objetivo = double.tryParse(objetivoCtrl.text.replaceAll(',', '.')) ?? 0;
-              if (nomeCtrl.text.trim().isEmpty || objetivo <= 0) return;
+              final objetivo = Formatadores.lerValor(objetivoCtrl.text);
+              if (nomeCtrl.text.trim().isEmpty || objetivo == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Preencha o nome e um valor objetivo válido.')),
+                );
+                return;
+              }
 
               await _db.inserirMeta(Meta(
                 nome: nomeCtrl.text.trim(),
@@ -75,34 +79,64 @@ class _MetasScreenState extends State<MetasScreen> {
     );
   }
 
-  void _abrirGuardarValor(Meta meta) {
+  void _abrirMovimentarValor(Meta meta, {required bool isGuardar}) {
     final valorCtrl = TextEditingController();
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Guardar em "${meta.nome}"'),
+        title: Text('${isGuardar ? 'Guardar em' : 'Retirar de'} "${meta.nome}"'),
         content: TextField(
           controller: valorCtrl,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Quanto deseja guardar? (R\$)'),
+          decoration: InputDecoration(
+            labelText: isGuardar ? 'Quanto deseja guardar? (R\$)' : 'Quanto deseja retirar? (R\$)',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () async {
-              final valor = double.tryParse(valorCtrl.text.replaceAll(',', '.')) ?? 0;
-              if (valor <= 0) return;
+              final valor = Formatadores.lerValor(valorCtrl.text);
+              if (valor == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Informe um valor válido maior que zero.')),
+                );
+                return;
+              }
 
-              await _db.adicionarValorMeta(meta.id!, valor);
+              await _db.movimentarValorMeta(meta.id!, isGuardar ? valor : -valor);
               if (ctx.mounted) Navigator.pop(ctx);
               _carregar();
             },
-            child: const Text('Guardar'),
+            child: Text(isGuardar ? 'Guardar' : 'Retirar'),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _confirmarExclusao(Meta m) async {
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Apagar meta?'),
+        content: Text('Deseja apagar "${m.nome}"?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Apagar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmar == true) {
+      await _db.excluirMeta(m.id!);
+      _carregar();
+    }
   }
 
   @override
@@ -133,24 +167,22 @@ class _MetasScreenState extends State<MetasScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  m.nome,
-                                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                Expanded(
+                                  child: Text(
+                                    m.nome,
+                                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                  ),
                                 ),
                                 IconButton(
                                   icon: const Icon(Icons.delete_outline, color: Colors.grey),
-                                  onPressed: () async {
-                                    await _db.excluirMeta(m.id!);
-                                    _carregar();
-                                  },
+                                  onPressed: () => _confirmarExclusao(m),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              '${_moeda.format(m.valorAtual)} de ${_moeda.format(m.valorObjetivo)}',
+                              '${Formatadores.moeda(m.valorAtual)} de ${Formatadores.moeda(m.valorObjetivo)}',
                               style: TextStyle(color: Colors.grey.shade700),
                             ),
                             const SizedBox(height: 10),
@@ -162,13 +194,22 @@ class _MetasScreenState extends State<MetasScreen> {
                               backgroundColor: Colors.grey.shade200,
                             ),
                             const SizedBox(height: 12),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: ElevatedButton.icon(
-                                onPressed: () => _abrirGuardarValor(m),
-                                icon: const Icon(Icons.add),
-                                label: const Text('Guardar'),
-                              ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                if (m.valorAtual > 0)
+                                  TextButton.icon(
+                                    onPressed: () => _abrirMovimentarValor(m, isGuardar: false),
+                                    icon: const Icon(Icons.remove),
+                                    label: const Text('Retirar'),
+                                  ),
+                                const SizedBox(width: 8),
+                                ElevatedButton.icon(
+                                  onPressed: () => _abrirMovimentarValor(m, isGuardar: true),
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('Guardar'),
+                                ),
+                              ],
                             ),
                           ],
                         ),

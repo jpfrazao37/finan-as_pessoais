@@ -23,9 +23,8 @@ class DbHelper {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
-        // 1. Tabela de Entradas e Saídas
         await db.execute('''
           CREATE TABLE transacoes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,7 +37,6 @@ class DbHelper {
           )
         ''');
 
-        // 2. Tabela de Contas Fixas / Dívidas
         await db.execute('''
           CREATE TABLE contas_fixas (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,17 +46,17 @@ class DbHelper {
           )
         ''');
 
-        // 3. Tabela que controla em qual mês cada conta foi paga
         await db.execute('''
           CREATE TABLE pagamentos_contas (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             conta_id INTEGER NOT NULL,
             mes_ano TEXT NOT NULL,
-            data_pagamento TEXT NOT NULL
+            data_pagamento TEXT NOT NULL,
+            transacao_id INTEGER,
+            UNIQUE(conta_id, mes_ano)
           )
         ''');
 
-        // 4. Tabela de Metas e Poupança
         await db.execute('''
           CREATE TABLE metas (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,6 +66,13 @@ class DbHelper {
             prazo TEXT
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            'ALTER TABLE pagamentos_contas ADD COLUMN transacao_id INTEGER',
+          );
+        }
       },
     );
   }
@@ -79,6 +84,16 @@ class DbHelper {
     return await db.insert('transacoes', t.toMap());
   }
 
+  Future<int> atualizarTransacao(Transacao t) async {
+    final db = await database;
+    return await db.update(
+      'transacoes',
+      t.toMap(),
+      where: 'id = ?',
+      whereArgs: [t.id],
+    );
+  }
+
   Future<List<Transacao>> listarTransacoes() async {
     final db = await database;
     final maps = await db.query('transacoes', orderBy: 'data DESC, id DESC');
@@ -87,6 +102,12 @@ class DbHelper {
 
   Future<int> excluirTransacao(int id) async {
     final db = await database;
+    // Se essa saída veio de uma conta fixa, desmarca o pagamento dela
+    await db.delete(
+      'pagamentos_contas',
+      where: 'transacao_id = ?',
+      whereArgs: [id],
+    );
     return await db.delete('transacoes', where: 'id = ?', whereArgs: [id]);
   }
 
@@ -97,7 +118,16 @@ class DbHelper {
     return await db.insert('contas_fixas', c.toMap());
   }
 
-  // Lista as contas e verifica se já foram pagas no mês atual (ex: '2026-12')
+  Future<int> atualizarContaFixa(ContaFixa c) async {
+    final db = await database;
+    return await db.update(
+      'contas_fixas',
+      c.toMap(),
+      where: 'id = ?',
+      whereArgs: [c.id],
+    );
+  }
+
   Future<List<ContaFixa>> listarContasFixasDoMes(String mesAno) async {
     final db = await database;
     final contas = await db.query('contas_fixas', orderBy: 'dia_vencimento ASC');
@@ -115,23 +145,62 @@ class DbHelper {
     }).toList();
   }
 
-  // Marca a conta como paga no mês E já lança a saída automaticamente
-  Future<void> confirmarPagamentoConta(ContaFixa conta, String mesAno, String dataHoje) async {
+  Future<void> confirmarPagamentoConta(
+    ContaFixa conta,
+    String mesAno,
+    String dataHoje, {
+    double? valorPago,
+    String formaPagamento = 'Pix',
+  }) async {
     final db = await database;
+
+    // Impede pagamento duplicado no mesmo mês
+    final jaPago = await db.query(
+      'pagamentos_contas',
+      where: 'conta_id = ? AND mes_ano = ?',
+      whereArgs: [conta.id, mesAno],
+    );
+    if (jaPago.isNotEmpty) return;
+
+    final valorFinal = valorPago ?? conta.valor;
+
+    final transacaoId = await inserirTransacao(Transacao(
+      titulo: 'Conta: ${conta.nome}',
+      valor: valorFinal,
+      tipo: 'saida',
+      categoria: 'Contas Fixas',
+      formaPagamento: formaPagamento,
+      data: dataHoje,
+    ));
+
     await db.insert('pagamentos_contas', {
       'conta_id': conta.id,
       'mes_ano': mesAno,
       'data_pagamento': dataHoje,
+      'transacao_id': transacaoId,
     });
+  }
 
-    await inserirTransacao(Transacao(
-      titulo: 'Conta: ${conta.nome}',
-      valor: conta.valor,
-      tipo: 'saida',
-      categoria: 'Contas Fixas',
-      formaPagamento: 'Dinheiro/Pix',
-      data: dataHoje,
-    ));
+  Future<void> desfazerPagamentoConta(int contaId, String mesAno) async {
+    final db = await database;
+    final pagamentos = await db.query(
+      'pagamentos_contas',
+      where: 'conta_id = ? AND mes_ano = ?',
+      whereArgs: [contaId, mesAno],
+    );
+
+    for (var p in pagamentos) {
+      final transacaoId = p['transacao_id'] as int?;
+      if (transacaoId != null) {
+        await db.delete('transacoes', where: 'id = ?', whereArgs: [transacaoId]);
+      }
+    }
+
+    await db.delete(
+      'pagamentos_contas',
+      where: 'conta_id = ? AND mes_ano = ?',
+      whereArgs: [contaId, mesAno],
+    );
   }
 
   Future<int> excluirContaFixa(int id) async {
@@ -153,12 +222,21 @@ class DbHelper {
     return maps.map((m) => Meta.fromMap(m)).toList();
   }
 
-  Future<void> adicionarValorMeta(int id, double valorAdicional) async {
+  /// Aceita valor positivo (guardar) ou negativo (retirar), sem deixar ficar menor que 0
+  Future<void> movimentarValorMeta(int id, double valor) async {
     final db = await database;
     await db.rawUpdate(
-      'UPDATE metas SET valor_atual = valor_atual + ? WHERE id = ?',
-      [valorAdicional, id],
+      'UPDATE metas SET valor_atual = MAX(0, valor_atual + ?) WHERE id = ?',
+      [valor, id],
     );
+  }
+
+  Future<double> totalGuardadoEmMetas() async {
+    final db = await database;
+    final res = await db.rawQuery('SELECT SUM(valor_atual) as total FROM metas');
+    final total = res.first['total'];
+    if (total == null) return 0.0;
+    return (total as num).toDouble();
   }
 
   Future<int> excluirMeta(int id) async {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../database/db_helper.dart';
+import '../utils/formatadores.dart';
 
 class InicioScreen extends StatefulWidget {
   const InicioScreen({super.key});
@@ -11,12 +12,14 @@ class InicioScreen extends StatefulWidget {
 
 class _InicioScreenState extends State<InicioScreen> {
   final DbHelper _db = DbHelper();
-  final NumberFormat _moeda = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
 
   double _entradasMes = 0;
   double _saidasMes = 0;
   double _saldoTotal = 0;
+  double _totalMetas = 0;
   double _contasPendentes = 0;
+  int _qtdContasAtrasadas = 0;
+  bool _temContasCadastradas = false;
   bool _carregando = true;
 
   @override
@@ -33,6 +36,7 @@ class _InicioScreenState extends State<InicioScreen> {
 
     final transacoes = await _db.listarTransacoes();
     final contas = await _db.listarContasFixasDoMes(mesAno);
+    final totalMetas = await _db.totalGuardadoEmMetas();
 
     double entradasTotal = 0;
     double saidasTotal = 0;
@@ -50,9 +54,13 @@ class _InicioScreenState extends State<InicioScreen> {
     }
 
     double pendentes = 0;
+    int atrasadas = 0;
     for (var c in contas) {
       if (!c.pagaNoMes) {
         pendentes += c.valor;
+        if (c.diaVencimento < agora.day) {
+          atrasadas++;
+        }
       }
     }
 
@@ -60,10 +68,15 @@ class _InicioScreenState extends State<InicioScreen> {
       _entradasMes = entradasMes;
       _saidasMes = saidasMes;
       _saldoTotal = entradasTotal - saidasTotal;
+      _totalMetas = totalMetas;
       _contasPendentes = pendentes;
+      _qtdContasAtrasadas = atrasadas;
+      _temContasCadastradas = contas.isNotEmpty;
       _carregando = false;
     });
   }
+
+  double get _livreParaGastar => _saldoTotal - _totalMetas;
 
   @override
   Widget build(BuildContext context) {
@@ -85,7 +98,7 @@ class _InicioScreenState extends State<InicioScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  // Cartão do Saldo Atual
+                  // Cartão Principal: Livre para Gastar
                   Card(
                     color: Colors.teal.shade700,
                     child: Padding(
@@ -94,17 +107,22 @@ class _InicioScreenState extends State<InicioScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Saldo Disponível',
+                            'Livre para Gastar',
                             style: TextStyle(color: Colors.white70, fontSize: 16),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           Text(
-                            _moeda.format(_saldoTotal),
+                            Formatadores.moeda(_livreParaGastar),
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 32,
                               fontWeight: FontWeight.bold,
                             ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Saldo total: ${Formatadores.moeda(_saldoTotal)}  •  Em metas: ${Formatadores.moeda(_totalMetas)}',
+                            style: const TextStyle(color: Colors.white70, fontSize: 13),
                           ),
                         ],
                       ),
@@ -126,7 +144,7 @@ class _InicioScreenState extends State<InicioScreen> {
                                 const Text('Entradas (Mês)', style: TextStyle(color: Colors.green)),
                                 const SizedBox(height: 6),
                                 Text(
-                                  _moeda.format(_entradasMes),
+                                  Formatadores.moeda(_entradasMes),
                                   style: const TextStyle(
                                     fontSize: 18,
                                     fontWeight: FontWeight.bold,
@@ -150,7 +168,7 @@ class _InicioScreenState extends State<InicioScreen> {
                                 const Text('Saídas (Mês)', style: TextStyle(color: Colors.red)),
                                 const SizedBox(height: 6),
                                 Text(
-                                  _moeda.format(_saidasMes),
+                                  Formatadores.moeda(_saidasMes),
                                   style: const TextStyle(
                                     fontSize: 18,
                                     fontWeight: FontWeight.bold,
@@ -166,7 +184,21 @@ class _InicioScreenState extends State<InicioScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Aviso inteligente das Contas Fixas e Sobra
+                  if (_qtdContasAtrasadas > 0) ...[
+                    Card(
+                      color: Colors.red.shade100,
+                      child: ListTile(
+                        leading: const Icon(Icons.error, color: Colors.red, size: 34),
+                        title: Text(
+                          '$_qtdContasAtrasadas conta(s) atrasada(s)!',
+                          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
+                        ),
+                        subtitle: const Text('Confira a aba Contas para regularizar.'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+
                   _buildAvisoInteligente(),
                 ],
               ),
@@ -175,39 +207,41 @@ class _InicioScreenState extends State<InicioScreen> {
   }
 
   Widget _buildAvisoInteligente() {
+    final sobraMes = _entradasMes - _saidasMes;
+
     if (_contasPendentes > 0) {
-      if (_saldoTotal >= _contasPendentes) {
+      if (_livreParaGastar >= _contasPendentes) {
         return Card(
           color: Colors.green.shade100,
           child: ListTile(
             leading: const Icon(Icons.check_circle, color: Colors.green, size: 36),
             title: const Text('Contas do mês cobertas!', style: TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(
-              'Você já tem dinheiro suficiente para pagar os ${_moeda.format(_contasPendentes)} de contas pendentes.',
+              'Você já tem dinheiro livre suficiente para pagar os ${Formatadores.moeda(_contasPendentes)} de contas pendentes.',
             ),
           ),
         );
       } else {
-        final falta = _contasPendentes - _saldoTotal;
+        final falta = _contasPendentes - _livreParaGastar;
         return Card(
           color: Colors.orange.shade100,
           child: ListTile(
             leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 36),
             title: const Text('Atenção às contas fixas', style: TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(
-              'Faltam ${_moeda.format(falta)} para cobrir os ${_moeda.format(_contasPendentes)} de contas pendentes neste mês.',
+              'Faltam ${Formatadores.moeda(falta)} para cobrir os ${Formatadores.moeda(_contasPendentes)} de contas pendentes neste mês.',
             ),
           ),
         );
       }
-    } else if (_saldoTotal > 0) {
+    } else if (_temContasCadastradas && sobraMes > 0 && _livreParaGastar > 0) {
       return Card(
         color: Colors.blue.shade50,
         child: ListTile(
           leading: const Icon(Icons.savings, color: Colors.blue, size: 36),
           title: const Text('Sobrou dinheiro este mês!', style: TextStyle(fontWeight: FontWeight.bold)),
           subtitle: Text(
-            'Suas contas fixas estão em dia e você tem ${_moeda.format(_saldoTotal)} livre. Que tal guardar uma parte nas suas Metas?',
+            'Suas contas fixas estão pagas e você teve ${Formatadores.moeda(sobraMes)} de saldo positivo no mês. Que tal guardar uma parte nas Metas?',
           ),
         ),
       );
