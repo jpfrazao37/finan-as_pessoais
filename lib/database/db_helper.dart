@@ -23,7 +23,7 @@ class DbHelper {
 
     return await openDatabase(
       path,
-      version: 2,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE transacoes (
@@ -42,7 +42,20 @@ class DbHelper {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             nome TEXT NOT NULL,
             valor REAL NOT NULL,
-            dia_vencimento INTEGER NOT NULL
+            dia_vencimento INTEGER NOT NULL,
+            tipo TEXT NOT NULL DEFAULT 'fixa',
+            inicio TEXT NOT NULL,
+            parcelas INTEGER
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE valores_mes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conta_id INTEGER NOT NULL,
+            mes_ano TEXT NOT NULL,
+            valor REAL NOT NULL,
+            UNIQUE(conta_id, mes_ano)
           )
         ''');
 
@@ -66,12 +79,62 @@ class DbHelper {
             prazo TEXT
           )
         ''');
+
+        await db.execute('''
+          CREATE TABLE movimentos_metas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meta_id INTEGER NOT NULL,
+            valor REAL NOT NULL,
+            data TEXT NOT NULL
+          )
+        ''');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await db.execute(
             'ALTER TABLE pagamentos_contas ADD COLUMN transacao_id INTEGER',
           );
+        }
+        if (oldVersion < 3) {
+          final mesAtual =
+              '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}';
+          await db.execute(
+              "ALTER TABLE contas_fixas ADD COLUMN tipo TEXT NOT NULL DEFAULT 'fixa'");
+          await db.execute(
+              "ALTER TABLE contas_fixas ADD COLUMN inicio TEXT NOT NULL DEFAULT '$mesAtual'");
+          await db.execute(
+              'ALTER TABLE contas_fixas ADD COLUMN parcelas INTEGER');
+
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS valores_mes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              conta_id INTEGER NOT NULL,
+              mes_ano TEXT NOT NULL,
+              valor REAL NOT NULL,
+              UNIQUE(conta_id, mes_ano)
+            )
+          ''');
+
+          await db.execute('''
+            DELETE FROM pagamentos_contas
+            WHERE id NOT IN (
+              SELECT MIN(id) FROM pagamentos_contas GROUP BY conta_id, mes_ano
+            )
+          ''');
+          await db.execute('''
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_pagamentos_conta_mes
+            ON pagamentos_contas (conta_id, mes_ano)
+          ''');
+        }
+        if (oldVersion < 4) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS movimentos_metas (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              meta_id INTEGER NOT NULL,
+              valor REAL NOT NULL,
+              data TEXT NOT NULL
+            )
+          ''');
         }
       },
     );
@@ -135,12 +198,24 @@ class DbHelper {
       where: 'mes_ano = ?',
       whereArgs: [mesAno],
     );
+    final valoresMes = await db.query(
+      'valores_mes',
+      where: 'mes_ano = ?',
+      whereArgs: [mesAno],
+    );
 
     final idsPagos = pagamentos.map((p) => p['conta_id'] as int).toSet();
+    final mapValores = {
+      for (var v in valoresMes) v['conta_id'] as int: (v['valor'] as num).toDouble(),
+    };
 
     return contas.map((c) {
-      final pago = idsPagos.contains(c['id']);
-      return ContaFixa.fromMap(c, pagaNoMes: pago);
+      final id = c['id'] as int;
+      return ContaFixa.fromMap(
+        c,
+        pagaNoMes: idsPagos.contains(id),
+        valorDoMes: mapValores[id],
+      );
     }).toList();
   }
 
@@ -212,11 +287,30 @@ class DbHelper {
     return await db.delete('contas_fixas', where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<void> salvarValorMes(int contaId, String mesAno, double valor) async {
+    final db = await database;
+    await db.insert(
+      'valores_mes',
+      {'conta_id': contaId, 'mes_ano': mesAno, 'valor': valor},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
   // ==================== METAS ====================
 
   Future<int> inserirMeta(Meta m) async {
     final db = await database;
     return await db.insert('metas', m.toMap());
+  }
+
+  Future<int> atualizarMeta(Meta m) async {
+    final db = await database;
+    return await db.update(
+      'metas',
+      m.toMap(),
+      where: 'id = ?',
+      whereArgs: [m.id],
+    );
   }
 
   Future<List<Meta>> listarMetas() async {
@@ -227,10 +321,20 @@ class DbHelper {
 
   Future<void> movimentarValorMeta(int id, double valor) async {
     final db = await database;
-    await db.rawUpdate(
-      'UPDATE metas SET valor_atual = MAX(0, valor_atual + ?) WHERE id = ?',
-      [valor, id],
-    );
+    final hoje =
+        '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}-${DateTime.now().day.toString().padLeft(2, '0')}';
+
+    await db.transaction((txn) async {
+      await txn.rawUpdate(
+        'UPDATE metas SET valor_atual = MAX(0, valor_atual + ?) WHERE id = ?',
+        [valor, id],
+      );
+      await txn.insert('movimentos_metas', {
+        'meta_id': id,
+        'valor': valor,
+        'data': hoje,
+      });
+    });
   }
 
   Future<double> totalGuardadoEmMetas() async {

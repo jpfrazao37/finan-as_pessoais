@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../database/db_helper.dart';
+import '../models/conta_fixa.dart';
 import '../models/transacao.dart';
 import '../utils/formatadores.dart';
 
@@ -21,8 +22,12 @@ class _InicioScreenState extends State<InicioScreen> {
   double _contasPendentes = 0;
   int _qtdContasAtrasadas = 0;
   bool _temContasCadastradas = false;
+  bool _totalContasIncompleto = false;
+  List<ContaFixa> _contasDoMes = [];
   Map<String, double> _gastosPorCategoria = {};
   bool _carregando = true;
+
+  String get _mesAnoAtual => DateFormat('yyyy-MM').format(DateTime.now());
 
   @override
   void initState() {
@@ -34,7 +39,7 @@ class _InicioScreenState extends State<InicioScreen> {
     setState(() => _carregando = true);
 
     final agora = DateTime.now();
-    final mesAno = DateFormat('yyyy-MM').format(agora);
+    final mesAno = _mesAnoAtual;
 
     final transacoes = await _db.listarTransacoes();
     final contas = await _db.listarContasFixasDoMes(mesAno);
@@ -65,9 +70,26 @@ class _InicioScreenState extends State<InicioScreen> {
 
     double pendentes = 0;
     int atrasadas = 0;
+    bool incompleto = false;
+    final List<ContaFixa> contasResumo = [];
+
     for (var c in contas) {
+      if (c.tipo == 'unica' && c.pagaNoMes) continue;
+      if (c.tipo != 'unica') {
+        contasResumo.add(c);
+      }
+
       if (!c.pagaNoMes) {
-        pendentes += c.valor;
+        if (c.tipo == 'variavel') {
+          if (c.valorDoMes != null) {
+            pendentes += c.valorDoMes!;
+          } else {
+            incompleto = true;
+          }
+        } else {
+          pendentes += c.valor;
+        }
+
         if (c.diaVencimento < agora.day) {
           atrasadas++;
         }
@@ -82,12 +104,49 @@ class _InicioScreenState extends State<InicioScreen> {
       _contasPendentes = pendentes;
       _qtdContasAtrasadas = atrasadas;
       _temContasCadastradas = contas.isNotEmpty;
+      _totalContasIncompleto = incompleto;
+      _contasDoMes = contasResumo;
       _gastosPorCategoria = categoriasOrdenadas;
       _carregando = false;
     });
   }
 
   double get _livreParaGastar => _saldoTotal - _totalMetas;
+
+  Future<void> _informarValorMes(ContaFixa c) async {
+    final valorCtrl = TextEditingController();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Valor de "${c.nome}" neste mês'),
+        content: TextField(
+          controller: valorCtrl,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'Valor (R\$)'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton(
+            onPressed: () async {
+              final valor = Formatadores.lerValor(valorCtrl.text);
+              if (valor == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Informe um valor válido.')),
+                );
+                return;
+              }
+              await _db.salvarValorMes(c.id!, _mesAnoAtual, valor);
+              if (ctx.mounted) Navigator.pop(ctx);
+              _carregarResumo();
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _atalhoRapido({
     required String tituloPadrao,
@@ -164,6 +223,8 @@ class _InicioScreenState extends State<InicioScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final diaHoje = DateTime.now().day;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Resumo Financeiro'),
@@ -350,6 +411,44 @@ class _InicioScreenState extends State<InicioScreen> {
 
                   _buildAvisoInteligente(),
 
+                  if (_contasDoMes.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    const Text(
+                      'Contas do Mês',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                    const SizedBox(height: 8),
+                    ..._contasDoMes.map((c) {
+                      final atrasada = !c.pagaNoMes && c.diaVencimento < diaHoje;
+                      final semValor = c.tipo == 'variavel' && c.valorDoMes == null && !c.pagaNoMes;
+                      final valor = c.tipo == 'variavel'
+                          ? (c.valorDoMes != null ? Formatadores.moeda(c.valorDoMes!) : 'Sem valor')
+                          : Formatadores.moeda(c.valor);
+                      final situacao = c.pagaNoMes ? 'Paga' : (atrasada ? 'Atrasada' : 'Pendente');
+
+                      return Card(
+                        child: ListTile(
+                          leading: Icon(
+                            c.pagaNoMes
+                                ? Icons.check_circle
+                                : (atrasada ? Icons.error : Icons.schedule),
+                            color: c.pagaNoMes
+                                ? Colors.green
+                                : (atrasada ? Colors.red : Colors.orange),
+                          ),
+                          title: Text(c.nome, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle: Text('Dia ${c.diaVencimento} • $situacao • $valor'),
+                          trailing: semValor
+                              ? OutlinedButton(
+                                  onPressed: () => _informarValorMes(c),
+                                  child: const Text('Informar valor'),
+                                )
+                              : null,
+                        ),
+                      );
+                    }),
+                  ],
+
                   if (_gastosPorCategoria.isNotEmpty) ...[
                     const SizedBox(height: 20),
                     const Text(
@@ -392,8 +491,11 @@ class _InicioScreenState extends State<InicioScreen> {
 
   Widget _buildAvisoInteligente() {
     final sobraMes = _entradasMes - _saidasMes;
+    final avisoIncompleto = _totalContasIncompleto
+        ? '\n(Total incompleto: informe o valor das contas variáveis)'
+        : '';
 
-    if (_contasPendentes > 0) {
+    if (_contasPendentes > 0 || _totalContasIncompleto) {
       if (_livreParaGastar >= _contasPendentes) {
         return Card(
           color: Colors.green.shade100,
@@ -401,7 +503,7 @@ class _InicioScreenState extends State<InicioScreen> {
             leading: const Icon(Icons.check_circle, color: Colors.green, size: 36),
             title: const Text('Contas do mês cobertas!', style: TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(
-              'Você já tem dinheiro livre suficiente para pagar os ${Formatadores.moeda(_contasPendentes)} de contas pendentes.',
+              'Você já tem dinheiro livre suficiente para pagar os ${Formatadores.moeda(_contasPendentes)} de contas pendentes.$avisoIncompleto',
             ),
           ),
         );
@@ -413,7 +515,7 @@ class _InicioScreenState extends State<InicioScreen> {
             leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 36),
             title: const Text('Atenção às contas fixas', style: TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(
-              'Faltam ${Formatadores.moeda(falta)} para cobrir os ${Formatadores.moeda(_contasPendentes)} de contas pendentes neste mês.',
+              'Faltam ${Formatadores.moeda(falta)} para cobrir os ${Formatadores.moeda(_contasPendentes)} de contas pendentes neste mês.$avisoIncompleto',
             ),
           ),
         );
