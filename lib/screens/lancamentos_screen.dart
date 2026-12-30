@@ -26,8 +26,8 @@ class _LancamentosScreenState extends State<LancamentosScreen> {
 
   Future<void> _carregar() async {
     setState(() => _carregando = true);
-        final todos = await _db.listarTransacoes();
-        final dados = todos.where((t) => t.data.startsWith(_mesAnoFiltro)).toList();
+    final todos = await _db.listarTransacoes();
+    final dados = todos.where((t) => t.data.startsWith(_mesAnoFiltro)).toList();
     setState(() {
       _lista = dados;
       _carregando = false;
@@ -62,7 +62,7 @@ class _LancamentosScreenState extends State<LancamentosScreen> {
     final valorCtrl = TextEditingController(
       text: existente != null ? existente.valor.toStringAsFixed(2).replaceAll('.', ',') : '',
     );
-    String tipo = existente?.tipo ?? 'entrada';
+    String tipo = existente?.tipo ?? 'saida';
     String categoria = existente?.categoria ?? 'Trabalho';
     String pagamento = existente?.formaPagamento ?? 'Dinheiro';
     DateTime dataSelecionada = existente != null
@@ -228,7 +228,7 @@ class _LancamentosScreenState extends State<LancamentosScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-        appBar: AppBar(
+      appBar: AppBar(
         title: const Text('Lançamentos'),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(48),
@@ -261,6 +261,50 @@ class _LancamentosScreenState extends State<LancamentosScreen> {
           ),
         ),
       ),
+      body: _carregando
+          ? const Center(child: CircularProgressIndicator())
+          : _lista.isEmpty
+              ? const Center(
+                  child: Text('Nenhum lançamento neste mês', textAlign: TextAlign.center),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _lista.length,
+                  itemBuilder: (ctx, i) {
+                    final t = _lista[i];
+                    final isEntrada = t.tipo == 'entrada';
+                    return Card(
+                      child: ListTile(
+                        onTap: () => _abrirFormulario(existente: t),
+                        leading: CircleAvatar(
+                          backgroundColor: isEntrada ? Colors.green.shade100 : Colors.red.shade100,
+                          child: Icon(
+                            isEntrada ? Icons.arrow_upward : Icons.arrow_downward,
+                            color: isEntrada ? Colors.green : Colors.red,
+                          ),
+                        ),
+                        title: Text(t.titulo, style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('${t.categoria} • ${t.formaPagamento} • ${Formatadores.dataAmigavel(t.data)}'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${isEntrada ? '+' : '-'} ${Formatadores.moeda(t.valor)}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: isEntrada ? Colors.green : Colors.red,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, color: Colors.grey),
+                              onPressed: () => _confirmarExclusao(t),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _abrirFormulario(),
         icon: const Icon(Icons.add),
