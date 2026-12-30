@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../database/db_helper.dart';
+import '../models/transacao.dart';
 import '../utils/formatadores.dart';
 
 class InicioScreen extends StatefulWidget {
@@ -20,6 +21,7 @@ class _InicioScreenState extends State<InicioScreen> {
   double _contasPendentes = 0;
   int _qtdContasAtrasadas = 0;
   bool _temContasCadastradas = false;
+  Map<String, double> _gastosPorCategoria = {};
   bool _carregando = true;
 
   @override
@@ -42,6 +44,7 @@ class _InicioScreenState extends State<InicioScreen> {
     double saidasTotal = 0;
     double entradasMes = 0;
     double saidasMes = 0;
+    final Map<String, double> categorias = {};
 
     for (var t in transacoes) {
       if (t.tipo == 'entrada') {
@@ -49,9 +52,17 @@ class _InicioScreenState extends State<InicioScreen> {
         if (t.data.startsWith(mesAno)) entradasMes += t.valor;
       } else {
         saidasTotal += t.valor;
-        if (t.data.startsWith(mesAno)) saidasMes += t.valor;
+        if (t.data.startsWith(mesAno)) {
+          saidasMes += t.valor;
+          categorias[t.categoria] = (categorias[t.categoria] ?? 0) + t.valor;
+        }
       }
     }
+
+    // Ordena categorias da maior para a menor
+    final categoriasOrdenadas = Map.fromEntries(
+      categorias.entries.toList()..sort((a, b) => b.value.compareTo(a.value)),
+    );
 
     double pendentes = 0;
     int atrasadas = 0;
@@ -72,11 +83,64 @@ class _InicioScreenState extends State<InicioScreen> {
       _contasPendentes = pendentes;
       _qtdContasAtrasadas = atrasadas;
       _temContasCadastradas = contas.isNotEmpty;
+      _gastosPorCategoria = categoriasOrdenadas;
       _carregando = false;
     });
   }
 
   double get _livreParaGastar => _saldoTotal - _totalMetas;
+
+  Future<void> _atalhoRapido({
+    required String titulo,
+    required String tipo,
+    required String categoria,
+  }) async {
+    final valorCtrl = TextEditingController();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Lançar $titulo'),
+        content: TextField(
+          controller: valorCtrl,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: 'Valor (R\$)',
+            hintText: 'Ex: 50,00',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton(
+            onPressed: () async {
+              final valor = Formatadores.lerValor(valorCtrl.text);
+              if (valor == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Informe um valor válido maior que zero.')),
+                );
+                return;
+              }
+
+              final hoje = DateFormat('yyyy-MM-dd').format(DateTime.now());
+              await _db.inserirTransacao(Transacao(
+                titulo: titulo,
+                valor: valor,
+                tipo: tipo,
+                categoria: categoria,
+                formaPagamento: 'Dinheiro',
+                data: hoje,
+              ));
+
+              if (ctx.mounted) Navigator.pop(ctx);
+              _carregarResumo();
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -129,6 +193,68 @@ class _InicioScreenState extends State<InicioScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
+                  // Atalhos rápidos de 1 toque
+                  const Text(
+                    'Atalhos Rápidos',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.green.shade600,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: () => _atalhoRapido(
+                            titulo: 'Entrada',
+                            tipo: 'entrada',
+                            categoria: 'Trabalho',
+                          ),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Entrada'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red.shade600,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: () => _atalhoRapido(
+                            titulo: 'Mercado',
+                            tipo: 'saida',
+                            categoria: 'Alimentação',
+                          ),
+                          icon: const Icon(Icons.shopping_cart, size: 18),
+                          label: const Text('Mercado'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.orange.shade700,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: () => _atalhoRapido(
+                            titulo: 'Gasolina',
+                            tipo: 'saida',
+                            categoria: 'Transporte',
+                          ),
+                          icon: const Icon(Icons.local_gas_station, size: 18),
+                          label: const Text('Gasolina'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
 
                   // Entradas e Saídas do Mês
                   Row(
@@ -200,6 +326,41 @@ class _InicioScreenState extends State<InicioScreen> {
                   ],
 
                   _buildAvisoInteligente(),
+
+                  if (_gastosPorCategoria.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    const Text(
+                      'Gastos por Categoria (Mês)',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                    const SizedBox(height: 8),
+                    ..._gastosPorCategoria.entries.map((e) {
+                      final proporcao = _saidasMes > 0 ? (e.value / _saidasMes).clamp(0.0, 1.0) : 0.0;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(e.key, style: const TextStyle(fontWeight: FontWeight.w500)),
+                                Text(Formatadores.moeda(e.value), style: const TextStyle(fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            LinearProgressIndicator(
+                              value: proporcao,
+                              minHeight: 8,
+                              borderRadius: BorderRadius.circular(4),
+                              color: Colors.teal,
+                              backgroundColor: Colors.grey.shade200,
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
                 ],
               ),
             ),
